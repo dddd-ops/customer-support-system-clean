@@ -1,0 +1,22 @@
+FROM node:22-alpine
+
+WORKDIR /app
+
+# すべてのpackage.jsonとturbo.jsonをコピー
+COPY package.json turbo.json ./
+COPY apps/api/package.json ./apps/api/
+COPY packages/types/package.json ./packages/types/
+
+# packages/typesのソースコードもコピー（workspace参照のため）
+COPY packages/types ./packages/types
+
+# npm installを実行
+RUN npm install --legacy-peer-deps
+
+# apps/apiのソースコードをコピー
+COPY apps/api ./apps/api
+
+EXPOSE 3001
+
+# 開発モードで起動
+CMD ["npm", "run", "dev", "--workspace=apps/api"]

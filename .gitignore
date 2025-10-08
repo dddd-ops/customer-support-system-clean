@@ -1,0 +1,260 @@
+# ===========================================
+# Customer Support System - Git Ignore
+# ===========================================
+
+# -----------------------------------------
+# 環境変数・機密情報
+# -----------------------------------------
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+.env.staging
+
+# 各アプリの環境変数
+apps/*/.env*
+packages/*/.env*
+
+# 設定ファイル（機密情報含む）
+config/production.json
+config/staging.json
+config/local.json
+
+# -----------------------------------------
+# Node.js関連
+# -----------------------------------------
+# 依存関係
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+.pnpm-debug.log*
+
+# パッケージロック（yarnを使用する場合）
+package-lock.json
+
+# Yarn関連
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/sdks
+!.yarn/versions
+
+# -----------------------------------------
+# ビルド・生成ファイル
+# -----------------------------------------
+# Next.js
+.next/
+out/
+
+# TypeScript
+*.tsbuildinfo
+dist/
+build/
+
+# Turbo
+.turbo/
+
+# -----------------------------------------
+# データベース関連
+# -----------------------------------------
+# SQLite
+*.sqlite
+*.sqlite3
+*.db
+
+# データベースバックアップ
+*.sql.backup
+*.dump
+
+# マイグレーション実行状態
+migrations/.migrate
+
+# -----------------------------------------
+# キャッシュ・一時ファイル
+# -----------------------------------------
+# ESLint
+.eslintcache
+
+# Parcel-bundler cache
+.cache
+.parcel-cache
+
+# Next.js cache
+.next/cache/
+
+# Nuxt.js cache
+.nuxt
+.output
+
+# Vite cache
+.vite
+
+# -----------------------------------------
+# ログファイル
+# -----------------------------------------
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+
+# ログディレクトリ
+logs/
+log/
+
+# -----------------------------------------
+# テスト関連
+# -----------------------------------------
+# Coverage reports
+coverage/
+*.lcov
+.nyc_output
+
+# Jest
+jest-cache/
+
+# -----------------------------------------
+# エディタ・IDE関連
+# -----------------------------------------
+# VS Code
+.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+
+# JetBrains IDEs
+.idea/
+*.swp
+*.swo
+
+# Vim
+*~
+*.swp
+*.swo
+
+# Emacs
+*~
+\#*\#
+/.emacs.desktop
+/.emacs.desktop.lock
+*.elc
+auto-save-list
+tramp
+.\#*
+
+# -----------------------------------------
+# OS固有ファイル
+# -----------------------------------------
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+[Dd]esktop.ini
+
+# Linux
+*~
+
+# -----------------------------------------
+# 開発・デバッグファイル
+# -----------------------------------------
+# デバッグ情報
+debug/
+*.pid
+*.seed
+*.pid.lock
+
+# TypeScript incremental compilation
+*.tsbuildinfo
+
+# Optional npm cache directory
+.npm
+
+# Optional eslint cache
+.eslintcache
+
+# -----------------------------------------
+# 外部サービス関連
+# -----------------------------------------
+# Vercel
+.vercel
+
+# AWS
+.aws/
+
+# Google Cloud
+.gcloud/
+
+# -----------------------------------------
+# アプリケーション固有
+# -----------------------------------------
+# アップロードファイル
+uploads/
+temp/
+tmp/
+
+# 生成されたスキーマ
+schema.generated.*
+
+# API仕様書（自動生成）
+api-docs.json
+
+# 証明書・キー
+*.pem
+*.key
+*.crt
+*.p12
+
+# -----------------------------------------
+# Docker関連
+# -----------------------------------------
+# Docker volumes (開発用)
+docker-data/
+.docker/
+
+# -----------------------------------------
+# バックアップ・アーカイブ
+# -----------------------------------------
+# バックアップファイル
+*.backup
+*.bak
+*.tar.gz
+*.zip
+
+# 旧ファイル
+*.old
+*.orig
+
+# ===========================================
+# カスタムルール
+# ===========================================
+# プロジェクト固有の除外ファイルがあれば追加
+
+# 開発用テストファイル
+scratch/
+playground/
+
+# 開発用データ
+dev-data/
+test-data/
+
+# AI モデルファイル（大きいファイル）
+*.model
+models/
+
+# 実験用コード
+experiments/
+poc/
