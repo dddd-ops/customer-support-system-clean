@@ -9,22 +9,12 @@ import { AuthService } from '../services/auth.service';
 import { AuthenticatedRequest } from '../middleware/auth.middleware';
 import { Logger } from '../utils/logger';
 import { ValidationError } from '../utils/errors';
-
-// バリデーションスキーマ
-const loginSchema = z.object({
-  email: z.string().email('Invalid email format'),
-  password: z.string().min(8, 'Password must be at least 8 characters'),
-  remember_me: z.boolean().optional(),
-  device_info: z.object({
-    device_type: z.enum(['desktop', 'mobile', 'tablet']).optional(),
-    os: z.string().optional(),
-    browser: z.string().optional()
-  }).optional()
-});
-
-const refreshTokenSchema = z.object({
-  refresh_token: z.string().min(1, 'Refresh token is required')
-});
+import {
+  loginSchema,
+  refreshTokenSchema,
+  changePasswordSchema,
+  updateProfileSchema
+} from '../middleware/validators/auth.validators';
 
 export class AuthController {
   private authService: AuthService;
@@ -123,17 +113,8 @@ export class AuthController {
    */
   logout = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
-      if (!req.user) {
-        return res.status(401).json({
-          success: false,
-          error: {
-            code: 'AUTH_REQUIRED',
-            message: 'Authentication required'
-          }
-        });
-      }
-
-      await this.authService.logout(req.user.session_id);
+      // 認証チェックはミドルウェアで実施済み（requireAuth）
+      await this.authService.logout(req.user!.session_id);
       res.clearCookie('refresh_token');
       res.clearCookie('access_token');
 
@@ -159,14 +140,8 @@ export class AuthController {
    */
   getMe = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
-      if (!req.user) {
-        return res.status(401).json({
-          success: false,
-          error: { code: 'AUTH_REQUIRED', message: 'Authentication required' }
-        });
-      }
-
-      const userInfo = await this.getUserInfo(parseInt(req.user.sub));
+      // 認証チェックはミドルウェアで実施済み（requireAuth）
+      const userInfo = await this.getUserInfo(parseInt(req.user!.sub));
 
       if (!userInfo) {
         return res.status(404).json({
@@ -191,25 +166,10 @@ export class AuthController {
    */
   changePassword = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
-      if (!req.user) {
-        return res.status(401).json({
-          success: false,
-          error: { code: 'AUTH_REQUIRED', message: 'Authentication required' }
-        });
-      }
-
-      const passwordSchema = z.object({
-        current_password: z.string().min(1),
-        new_password: z.string().min(8).regex(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/),
-        confirm_password: z.string()
-      }).refine(data => data.new_password === data.confirm_password, {
-        message: "Passwords don't match",
-        path: ["confirm_password"]
-      });
-
-      const validatedData = passwordSchema.parse(req.body);
+      // 認証チェックはミドルウェアで実施済み（requireAuth）
+      const validatedData = changePasswordSchema.parse(req.body);
       await this.changeUserPassword(
-        parseInt(req.user.sub), 
+        parseInt(req.user!.sub), 
         validatedData.current_password, 
         validatedData.new_password
       );
@@ -230,32 +190,9 @@ export class AuthController {
    */
   updateProfile = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
-      if (!req.user) {
-        return res.status(401).json({
-          success: false,
-          error: { code: 'AUTH_REQUIRED', message: 'Authentication required' }
-        });
-      }
-
-      const profileSchema = z.object({
-        profile: z.object({
-          first_name: z.string().min(1).max(50).optional(),
-          last_name: z.string().min(1).max(50).optional(),
-          phone: z.string().optional(),
-          avatar_url: z.string().url().optional()
-        }).optional(),
-        preferences: z.object({
-          notifications: z.object({
-            email: z.boolean().optional(),
-            in_app: z.boolean().optional()
-          }).optional(),
-          theme: z.enum(['light', 'dark', 'auto']).optional(),
-          language: z.string().optional()
-        }).optional()
-      });
-
-      const validatedData = profileSchema.parse(req.body);
-      const updatedUser = await this.updateUserProfile(parseInt(req.user.sub), validatedData);
+      // 認証チェックはミドルウェアで実施済み（requireAuth）
+      const validatedData = updateProfileSchema.parse(req.body);
+      const updatedUser = await this.updateUserProfile(parseInt(req.user!.sub), validatedData);
 
       res.status(200).json({
         success: true,
@@ -273,14 +210,8 @@ export class AuthController {
    */
   getSessions = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
-      if (!req.user) {
-        return res.status(401).json({
-          success: false,
-          error: { code: 'AUTH_REQUIRED', message: 'Authentication required' }
-        });
-      }
-
-      const sessions = await this.getUserSessions(parseInt(req.user.sub));
+      // 認証チェックはミドルウェアで実施済み（requireAuth）
+      const sessions = await this.getUserSessions(parseInt(req.user!.sub));
       res.status(200).json({ success: true, data: sessions });
 
     } catch (error) {
@@ -294,17 +225,9 @@ export class AuthController {
    */
   revokeSession = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
-      const userId = req.user?.id;
+      // 認証チェックはミドルウェアで実施済み（requireAuth）
+      const userId = parseInt(req.user!.sub);
       const sessionId = req.params.sessionId;
-
-      if (!userId) {
-        res.status(401).json({
-          success: false,
-          message: 'Unauthorized',
-          code: 'UNAUTHORIZED'
-        });
-        return;
-      }
 
       await this.authService.revokeSession(userId, sessionId);
       res.json({ success: true, message: 'Session revoked successfully', data: null });
@@ -320,14 +243,8 @@ export class AuthController {
    */
   revokeAllSessions = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
-      if (!req.user) {
-        return res.status(401).json({
-          success: false,
-          error: { code: 'AUTH_REQUIRED', message: 'Authentication required' }
-        });
-      }
-
-      const userId = req.user.sub;
+      // 認証チェックはミドルウェアで実施済み（requireAuth）
+      const userId = req.user!.sub;
       await this.authService.revokeAllUserSessions(userId);
 
       res.status(200).json({
@@ -368,16 +285,8 @@ export class AuthController {
    */
   lockUserAccount = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
+      // 認証・権限チェックはミドルウェアで実施済み（requireAuth + requireRole('admin')）
       const { userId } = req.params;
-      
-      // 管理者権限チェック
-      if (!req.user || req.user.role !== 'admin') {
-        return res.status(403).json({
-          success: false,
-          error: { code: 'INSUFFICIENT_PERMISSIONS', message: 'Admin role required' }
-        });
-      }
-
       await this.authService.lockUserAccount(parseInt(userId));
 
       res.status(200).json({
@@ -396,16 +305,8 @@ export class AuthController {
    */
   unlockUserAccount = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
+      // 認証・権限チェックはミドルウェアで実施済み（requireAuth + requireRole('admin')）
       const { userId } = req.params;
-      
-      // 管理者権限チェック
-      if (!req.user || req.user.role !== 'admin') {
-        return res.status(403).json({
-          success: false,
-          error: { code: 'INSUFFICIENT_PERMISSIONS', message: 'Admin role required' }
-        });
-      }
-
       await this.authService.unlockUserAccount(parseInt(userId));
 
       res.status(200).json({
@@ -424,16 +325,8 @@ export class AuthController {
    */
   forceLogoutUser = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
+      // 認証・権限チェックはミドルウェアで実施済み（requireAuth + requireRole('admin')）
       const { userId } = req.params;
-      
-      // 管理者権限チェック
-      if (!req.user || req.user.role !== 'admin') {
-        return res.status(403).json({
-          success: false,
-          error: { code: 'INSUFFICIENT_PERMISSIONS', message: 'Admin role required' }
-        });
-      }
-
       await this.authService.revokeAllUserSessions(userId);
 
       res.status(200).json({
@@ -474,7 +367,7 @@ export class AuthController {
         error: {
           code: 'VALIDATION_ERROR',
           message: 'Validation failed',
-          details: error.errors.reduce((acc, err) => {
+          details: error.errors.reduce((acc: Record<string, string>, err: any) => {
             acc[err.path.join('.')] = err.message;
             return acc;
           }, {} as Record<string, string>)

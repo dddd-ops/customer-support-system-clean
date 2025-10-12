@@ -11,6 +11,9 @@ import { Logger } from '../utils/logger';
 export interface AuthenticatedRequest extends Request {
   user?: TokenPayload;
   permissions?: string[];
+  body: any;
+  params: any;
+  query: any;
 }
 
 export class AuthMiddleware {
