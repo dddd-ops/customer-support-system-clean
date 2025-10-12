@@ -541,7 +541,12 @@ export class AuthService {
     return result.rows[0] || null;
   }
 
-  private async getUserById(id: number): Promise<User | null> {
+  /**
+   * ユーザー情報取得（公開メソッド）
+   * @param id ユーザーID
+   * @returns ユーザー情報（パスワードハッシュは除外）
+   */
+  async getUserById(id: number): Promise<any> {
     const query = `
       SELECT u.*, c.name as company_name 
       FROM users u 
@@ -549,7 +554,13 @@ export class AuthService {
       WHERE u.id = $1 AND u.deleted_at IS NULL
     `;
     const result = await this.db.query(query, [id]);
-    return result.rows[0] || null;
+    const user = result.rows[0] || null;
+    
+    if (user) {
+      return this.sanitizeUser(user);
+    }
+    
+    return null;
   }
 
   private async getSessionByToken(sessionToken: string): Promise<UserSession | null> {
@@ -590,5 +601,175 @@ export class AuthService {
       case 'd': return value * 24 * 60 * 60;
       default: return value;
     }
+  }
+
+  /**
+   * プロフィール更新（公開メソッド）
+   * @param userId ユーザーID
+   * @param updateData 更新データ
+   * @returns 更新後のユーザー情報
+   */
+  async updateProfile(userId: number, updateData: any): Promise<any> {
+    this.logger.info(`Updating profile for user ${userId}`);
+
+    const updates: string[] = [];
+    const values: any[] = [];
+    let paramCount = 1;
+
+    // profile フィールドの更新
+    if (updateData.profile) {
+      updates.push(`profile = profile || $${paramCount}::jsonb`);
+      values.push(JSON.stringify(updateData.profile));
+      paramCount++;
+    }
+
+    // preferences フィールドの更新
+    if (updateData.preferences) {
+      updates.push(`preferences = preferences || $${paramCount}::jsonb`);
+      values.push(JSON.stringify(updateData.preferences));
+      paramCount++;
+    }
+
+    // updated_at の更新
+    updates.push(`updated_at = NOW()`);
+
+    // WHERE句のユーザーID
+    values.push(userId);
+
+    const query = `
+      UPDATE users 
+      SET ${updates.join(', ')}
+      WHERE id = $${paramCount} AND deleted_at IS NULL
+      RETURNING *
+    `;
+
+    const result = await this.db.query(query, values);
+    
+    if (result.rows.length === 0) {
+      throw new Error('User not found');
+    }
+
+    return this.sanitizeUser(result.rows[0]);
+  }
+
+  /**
+   * パスワード変更（公開メソッド）
+   * @param userId ユーザーID
+   * @param currentPassword 現在のパスワード
+   * @param newPassword 新しいパスワード
+   */
+  async changePassword(
+    userId: number,
+    currentPassword: string,
+    newPassword: string
+  ): Promise<void> {
+    this.logger.info(`Password change requested for user ${userId}`);
+
+    // 1. ユーザー情報取得
+    const query = `SELECT * FROM users WHERE id = $1 AND deleted_at IS NULL`;
+    const result = await this.db.query(query, [userId]);
+    const user = result.rows[0];
+
+    if (!user) {
+      throw new Error('User not found');
+    }
+
+    // 2. 現在のパスワード検証
+    const isCurrentPasswordValid = await this.verifyPassword(
+      currentPassword,
+      user.password_hash
+    );
+
+    if (!isCurrentPasswordValid) {
+      this.logger.warn(`Password change failed: Invalid current password`, { userId });
+      throw new Error('Current password is incorrect');
+    }
+
+    // 3. 新しいパスワードが過去のパスワードと同じでないかチェック（オプション）
+    if (currentPassword === newPassword) {
+      throw new Error('New password must be different from current password');
+    }
+
+    // 4. 新しいパスワードをハッシュ化
+    const newPasswordHash = await this.hashPassword(newPassword);
+
+    // 5. パスワード更新
+    const updateQuery = `
+      UPDATE users 
+      SET password_hash = $1, updated_at = NOW()
+      WHERE id = $2
+    `;
+    await this.db.query(updateQuery, [newPasswordHash, userId]);
+
+    // 6. セキュリティ：全セッション無効化（パスワード変更時は再ログイン必須）
+    await this.revokeAllUserSessions(String(userId));
+
+    this.logger.info(`Password changed successfully for user ${userId}`);
+  }
+
+  /**
+   * ユーザーのアクティブセッション一覧取得（公開メソッド）
+   * @param userId ユーザーID
+   * @returns セッション一覧
+   */
+  async getUserSessions(userId: number): Promise<any[]> {
+    const query = `
+      SELECT 
+        id,
+        session_token,
+        device_info,
+        ip_address,
+        user_agent,
+        last_activity,
+        created_at,
+        expires_at
+      FROM user_sessions
+      WHERE user_id = $1 
+        AND expires_at > NOW()
+      ORDER BY last_activity DESC
+    `;
+    
+    const result = await this.db.query(query, [userId]);
+    
+    return result.rows.map((session: any) => ({
+      id: session.id,
+      device_info: session.device_info,
+      ip_address: session.ip_address,
+      last_activity: session.last_activity,
+      created_at: session.created_at,
+      is_current: session.session_token === this.getCurrentSessionToken(),
+      expires_at: session.expires_at
+    }));
+  }
+
+  /**
+   * 特定のセッションを無効化（公開メソッド）
+   * @param userId ユーザーID
+   * @param sessionId セッションID
+   */
+  async revokeSession(userId: number, sessionId: string): Promise<void> {
+    this.logger.info(`Revoking session ${sessionId} for user ${userId}`);
+
+    const query = `
+      DELETE FROM user_sessions 
+      WHERE id = $1 AND user_id = $2
+    `;
+    
+    const result = await this.db.query(query, [parseInt(sessionId), userId]);
+
+    if (result.rowCount === 0) {
+      throw new Error('Session not found or already expired');
+    }
+
+    this.logger.info(`Session ${sessionId} revoked successfully`);
+  }
+
+  /**
+   * 現在のセッショントークンを取得（ヘルパーメソッド）
+   */
+  private getCurrentSessionToken(): string | null {
+    // リクエストコンテキストから取得する必要があるため、
+    // 実際の実装では AsyncLocalStorage などを使用
+    return null;
   }
 }

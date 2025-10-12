@@ -141,7 +141,7 @@ export class AuthController {
   getMe = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
-      const userInfo = await this.getUserInfo(parseInt(req.user!.sub));
+      const userInfo = await this.authService.getUserById(parseInt(req.user!.sub));
 
       if (!userInfo) {
         return res.status(404).json({
@@ -168,7 +168,7 @@ export class AuthController {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
       const validatedData = changePasswordSchema.parse(req.body);
-      await this.changeUserPassword(
+      await this.authService.changePassword(
         parseInt(req.user!.sub), 
         validatedData.current_password, 
         validatedData.new_password
@@ -192,7 +192,7 @@ export class AuthController {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
       const validatedData = updateProfileSchema.parse(req.body);
-      const updatedUser = await this.updateUserProfile(parseInt(req.user!.sub), validatedData);
+      const updatedUser = await this.authService.updateProfile(parseInt(req.user!.sub), validatedData);
 
       res.status(200).json({
         success: true,
@@ -211,7 +211,7 @@ export class AuthController {
   getSessions = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
-      const sessions = await this.getUserSessions(parseInt(req.user!.sub));
+      const sessions = await this.authService.getUserSessions(parseInt(req.user!.sub));
       res.status(200).json({ success: true, data: sessions });
 
     } catch (error) {
@@ -342,22 +342,11 @@ export class AuthController {
   /**
    * プライベートメソッド群
    */
-  private async getUserInfo(userId: number): Promise<any> {
-    return { id: userId, email: 'user@example.com', role: 'customer' };
-  }
 
-  private async updateUserProfile(userId: number, updateData: any): Promise<any> {
-    return { id: userId, ...updateData };
-  }
-
-  private async changeUserPassword(userId: number, currentPassword: string, newPassword: string): Promise<void> {
-    // 実装簡略化
-  }
-
-  private async getUserSessions(userId: number): Promise<any[]> {
-    return [];
-  }
-
+  /**
+   * 認証エラーハンドリング
+   * バリデーションエラーとその他のエラーを適切に処理
+   */
   private handleAuthError(error: any, res: Response, defaultCode: string): void {
     this.logger.error('Authentication error:', { error, code: defaultCode });
     
