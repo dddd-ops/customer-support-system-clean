@@ -2,13 +2,13 @@
 // 認証コントローラー - ログイン・ログアウト・トークン管理
 // ============================================
 
-import { Request, Response } from 'express';
-import { z } from 'zod';
+import { Request, Response, NextFunction } from 'express';
 import type { LoginRequest, APIResponse } from '@customer-support/types';
 import { AuthService } from '../services/auth.service';
 import { AuthenticatedRequest } from '../middleware/auth.middleware';
+import { RequestWithClientInfo, getClientInfo } from '../middleware/client-info.middleware';
+import { getRefreshTokenCookieOptions, isProduction } from '../utils/cookie.utils';
 import { Logger } from '../utils/logger';
-import { ValidationError } from '../utils/errors';
 import {
   loginSchema,
   refreshTokenSchema,
@@ -29,29 +29,20 @@ export class AuthController {
    * ユーザーログイン
    * POST /api/auth/login
    */
-  login = async (req: Request, res: Response): Promise<void> => {
+  login = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const validatedData = loginSchema.parse(req.body);
-      const clientInfo = {
-        ip: req.ip || req.connection.remoteAddress,
-        userAgent: req.get('User-Agent')
-      };
+      
+      // クライアント情報を取得（ユーティリティ使用）
+      const clientInfo = getClientInfo(req);
 
-      this.logger.info('Login attempt', { 
-        email: validatedData.email,
-        ip: clientInfo.ip,
-        device_type: validatedData.device_info?.device_type
-      });
-
+      // ログイン処理（Service層で詳細なログ記録）
       const loginResult = await this.authService.login(validatedData, clientInfo);
 
-      if (process.env.NODE_ENV === 'production') {
-        res.cookie('refresh_token', loginResult.refresh_token, {
-          httpOnly: true,
-          secure: true,
-          sameSite: 'strict',
-          maxAge: validatedData.remember_me ? 30 * 24 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000
-        });
+      // リフレッシュトークンをクッキーに設定（本番環境のみ）
+      if (isProduction()) {
+        const cookieOptions = getRefreshTokenCookieOptions(validatedData.remember_me);
+        res.cookie('refresh_token', loginResult.refresh_token, cookieOptions);
       }
 
       const response: APIResponse = {
@@ -66,7 +57,8 @@ export class AuthController {
       res.status(200).json(response);
 
     } catch (error) {
-      this.handleAuthError(error, res, 'LOGIN_FAILED');
+      // エラーはグローバルエラーミドルウェアで処理
+      next(error);
     }
   };
 
@@ -74,7 +66,7 @@ export class AuthController {
    * トークンリフレッシュ
    * POST /api/auth/refresh
    */
-  refreshToken = async (req: Request, res: Response): Promise<void> => {
+  refreshToken = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       let refreshToken = req.body.refresh_token || req.cookies?.refresh_token;
 
@@ -103,7 +95,7 @@ export class AuthController {
       res.status(200).json(response);
 
     } catch (error) {
-      this.handleAuthError(error, res, 'TOKEN_REFRESH_FAILED');
+      next(error);
     }
   };
 
@@ -111,7 +103,7 @@ export class AuthController {
    * ログアウト
    * POST /api/auth/logout
    */
-  logout = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  logout = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
       await this.authService.logout(req.user!.session_id);
@@ -130,7 +122,7 @@ export class AuthController {
       res.status(200).json(response);
 
     } catch (error) {
-      this.handleAuthError(error, res, 'LOGOUT_FAILED');
+      next(error);
     }
   };
 
@@ -138,7 +130,7 @@ export class AuthController {
    * 現在のユーザー情報取得
    * GET /api/auth/me
    */
-  getMe = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  getMe = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
       const userInfo = await this.authService.getUserById(parseInt(req.user!.sub));
@@ -156,7 +148,7 @@ export class AuthController {
       });
 
     } catch (error) {
-      this.handleAuthError(error, res, 'USER_INFO_FAILED');
+      next(error);
     }
   };
 
@@ -164,7 +156,7 @@ export class AuthController {
    * パスワード変更
    * PUT /api/auth/password
    */
-  changePassword = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  changePassword = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
       const validatedData = changePasswordSchema.parse(req.body);
@@ -180,7 +172,7 @@ export class AuthController {
       });
 
     } catch (error) {
-      this.handleAuthError(error, res, 'PASSWORD_CHANGE_FAILED');
+      next(error);
     }
   };
 
@@ -188,7 +180,7 @@ export class AuthController {
    * プロフィール更新
    * PUT /api/auth/profile
    */
-  updateProfile = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  updateProfile = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
       const validatedData = updateProfileSchema.parse(req.body);
@@ -200,7 +192,7 @@ export class AuthController {
       });
 
     } catch (error) {
-      this.handleAuthError(error, res, 'PROFILE_UPDATE_FAILED');
+      next(error);
     }
   };
 
@@ -208,14 +200,14 @@ export class AuthController {
    * アクティブセッション一覧取得
    * GET /api/auth/sessions
    */
-  getSessions = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  getSessions = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
       const sessions = await this.authService.getUserSessions(parseInt(req.user!.sub));
       res.status(200).json({ success: true, data: sessions });
 
     } catch (error) {
-      this.handleAuthError(error, res, 'GET_SESSIONS_FAILED');
+      next(error);
     }
   };
 
@@ -223,7 +215,7 @@ export class AuthController {
    * 特定セッション削除（他デバイスからのログアウト）
    * DELETE /api/auth/sessions/:sessionId
    */
-  revokeSession = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  revokeSession = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
       const userId = parseInt(req.user!.sub);
@@ -232,8 +224,8 @@ export class AuthController {
       await this.authService.revokeSession(userId, sessionId);
       res.json({ success: true, message: 'Session revoked successfully', data: null });
 
-    } catch (error: any) {
-      this.handleAuthError(error, res, 'SESSION_REVOKE_ERROR');
+    } catch (error) {
+      next(error);
     }
   };
 
@@ -241,7 +233,7 @@ export class AuthController {
    * 全セッション削除（全デバイスからのログアウト）
    * DELETE /api/auth/sessions
    */
-  revokeAllSessions = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  revokeAllSessions = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証チェックはミドルウェアで実施済み（requireAuth）
       const userId = req.user!.sub;
@@ -253,7 +245,7 @@ export class AuthController {
       });
 
     } catch (error) {
-      this.handleAuthError(error, res, 'REVOKE_ALL_SESSIONS_FAILED');
+      next(error);
     }
   };
 
@@ -283,7 +275,7 @@ export class AuthController {
    * ユーザーアカウントロック
    * POST /api/auth/admin/lock/:userId
    */
-  lockUserAccount = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  lockUserAccount = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証・権限チェックはミドルウェアで実施済み（requireAuth + requireRole('admin')）
       const { userId } = req.params;
@@ -295,7 +287,7 @@ export class AuthController {
       });
 
     } catch (error) {
-      this.handleAuthError(error, res, 'LOCK_USER_ACCOUNT_FAILED');
+      next(error);
     }
   };
 
@@ -303,7 +295,7 @@ export class AuthController {
    * ユーザーアカウントロック解除
    * POST /api/auth/admin/unlock/:userId
    */
-  unlockUserAccount = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  unlockUserAccount = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証・権限チェックはミドルウェアで実施済み（requireAuth + requireRole('admin')）
       const { userId } = req.params;
@@ -315,7 +307,7 @@ export class AuthController {
       });
 
     } catch (error) {
-      this.handleAuthError(error, res, 'UNLOCK_USER_ACCOUNT_FAILED');
+      next(error);
     }
   };
 
@@ -323,7 +315,7 @@ export class AuthController {
    * 管理者によるユーザー強制ログアウト
    * DELETE /api/auth/admin/sessions/:userId
    */
-  forceLogoutUser = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
+  forceLogoutUser = async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     try {
       // 認証・権限チェックはミドルウェアで実施済み（requireAuth + requireRole('admin')）
       const { userId } = req.params;
@@ -335,42 +327,13 @@ export class AuthController {
       });
 
     } catch (error) {
-      this.handleAuthError(error, res, 'FORCE_LOGOUT_FAILED');
+      next(error);
     }
   };
 
-  /**
-   * プライベートメソッド群
-   */
-
-  /**
-   * 認証エラーハンドリング
-   * バリデーションエラーとその他のエラーを適切に処理
-   */
-  private handleAuthError(error: any, res: Response, defaultCode: string): void {
-    this.logger.error('Authentication error:', { error, code: defaultCode });
-    
-    if (error instanceof z.ZodError) {
-      return res.status(400).json({
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Validation failed',
-          details: error.errors.reduce((acc: Record<string, string>, err: any) => {
-            acc[err.path.join('.')] = err.message;
-            return acc;
-          }, {} as Record<string, string>)
-        }
-      });
-    }
-
-    const statusCode = error.statusCode || 500;
-    res.status(statusCode).json({
-      success: false,
-      code: defaultCode,
-      message: error.message || 'Authentication failed'
-    });
-  }
+  // プライベートメソッドは不要（全てServiceに移動）
+  // エラーハンドリングはグローバルエラーミドルウェアで処理
 }
+
 
 export const authController = new AuthController();

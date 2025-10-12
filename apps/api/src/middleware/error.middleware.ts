@@ -3,6 +3,7 @@
 // ============================================
 
 import { Request, Response, NextFunction } from 'express';
+import { ZodError } from 'zod';
 import { Logger } from '../utils/logger';
 
 const logger = new Logger('ErrorMiddleware');
@@ -79,7 +80,18 @@ export const errorMiddleware = (
     message = err.message;
     details = err.details;
   }
-  // バリデーションエラー
+  // Zod バリデーションエラー
+  else if (err instanceof ZodError) {
+    statusCode = 400;
+    errorCode = 'VALIDATION_ERROR';
+    message = 'Validation failed';
+    details = err.errors.reduce((acc: Record<string, string>, error: any) => {
+      const path = error.path.join('.');
+      acc[path] = error.message;
+      return acc;
+    }, {});
+  }
+  // 一般的なバリデーションエラー
   else if (err.name === 'ValidationError') {
     statusCode = 400;
     errorCode = 'VALIDATION_ERROR';
