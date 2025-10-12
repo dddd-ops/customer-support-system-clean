@@ -54,10 +54,16 @@ export class AuthService {
   }
 
   /**
-   * ユーザーログイン処理
+   * ユーザーログイン処理（最適化版）
+   * 
    * @param loginRequest ログイン情報
    * @param clientInfo クライアント情報（IP、User-Agent等）
    * @returns ログイン結果（JWT含む）
+   * 
+   * セキュリティ考慮事項：
+   * - タイミング攻撃対策：ユーザー存在有無を推測できないようエラーメッセージを統一
+   * - アカウントロック：5回失敗で30分間ロック
+   * - 失敗回数の記録：不正アクセス監視のため
    */
   async login(
     loginRequest: LoginRequest, 
@@ -66,39 +72,42 @@ export class AuthService {
     const { email, password, remember_me = false, device_info } = loginRequest;
     
     try {
-      this.logger.info(`Login attempt for email: ${email}`, { 
+      this.logger.info(`Login attempt`, { 
+        email,
         ip: clientInfo.ip,
         device_type: device_info?.device_type 
       });
 
-      // ユーザー存在確認
+      // 1. ユーザー検索（メールアドレスで）
       const user = await this.getUserByEmail(email);
+      
+      // 2. ユーザー存在チェック（セキュリティ：存在有無を漏らさない）
       if (!user) {
-        this.logger.warn(`Login failed: User not found`, { email });
-        throw new Error('Invalid credentials');
+        // タイミング攻撃対策：パスワード検証と同じ時間をかける
+        await this.hashPassword('dummy-password-for-timing-attack-prevention');
+        this.logger.warn(`Login failed: Invalid credentials`, { email });
+        throw new Error('Invalid email or password');
       }
 
-      // アカウントロック状態確認
-      await this.checkAccountLock(user);
+      // 3. アカウント状態確認（is_active, locked_until）
+      this.checkAccountStatus(user);
 
-      // パスワード検証
+      // 4. パスワード検証
       const isPasswordValid = await this.verifyPassword(password, user.password_hash!);
+      
       if (!isPasswordValid) {
-        await this.handleFailedLogin(user.id);
-        this.logger.warn(`Login failed: Invalid password`, { 
-          user_id: user.id, 
-          email 
-        });
-        throw new Error('Invalid credentials');
+        // 失敗時の処理
+        await this.handleLoginFailure(user.id, email, clientInfo.ip);
+        throw new Error('Invalid email or password');
       }
 
-      // ログイン成功時の処理
-      await this.handleSuccessfulLogin(user.id);
+      // 5. ログイン成功処理
+      await this.handleLoginSuccess(user.id);
 
-      // JWTトークンペア生成
+      // 6. JWTトークンペア生成
       const tokenPair = await this.generateTokenPair(user, remember_me);
 
-      // セッション作成
+      // 7. セッション作成
       const session = await this.createSession(
         user.id, 
         tokenPair, 
@@ -106,14 +115,15 @@ export class AuthService {
         clientInfo
       );
 
+      // 8. ユーザー権限取得
+      const permissions = await this.getUserPermissions(user.role);
+
       this.logger.info(`Login successful`, { 
         user_id: user.id, 
         session_id: session.id 
       });
 
-      // ユーザー権限取得
-      const permissions = await this.getUserPermissions(user.role);
-
+      // 9. レスポンス構築
       return {
         access_token: tokenPair.accessToken,
         refresh_token: tokenPair.refreshToken,
@@ -124,7 +134,7 @@ export class AuthService {
       };
 
     } catch (error) {
-      this.logger.error(`Login error for email: ${email}`, error);
+      this.logger.error(`Login error`, { email, error: error.message });
       throw error;
     }
   }
@@ -479,9 +489,19 @@ export class AuthService {
   }
 
   /**
-   * ログイン失敗処理
+   * ログイン失敗時の処理（改善版）
+   * 
+   * 処理内容：
+   * 1. 失敗回数を+1
+   * 2. 上限に達したらアカウントをロック
+   * 3. 詳細なログ記録
    */
-  private async handleFailedLogin(userId: number): Promise<void> {
+  private async handleLoginFailure(
+    userId: number, 
+    email: string, 
+    ip?: string
+  ): Promise<void> {
+    // 失敗回数を+1し、上限に達したらロック
     const query = `
       UPDATE users 
       SET 
@@ -490,40 +510,85 @@ export class AuthService {
           WHEN failed_login_attempts + 1 >= $2 
           THEN NOW() + INTERVAL '${this.LOCK_TIME} minutes'
           ELSE locked_until
-        END
+        END,
+        updated_at = NOW()
       WHERE id = $1
+      RETURNING failed_login_attempts
     `;
 
-    await this.db.query(query, [userId, this.MAX_LOGIN_ATTEMPTS]);
+    const result = await this.db.query(query, [userId, this.MAX_LOGIN_ATTEMPTS]);
+    const newAttempts = result.rows[0]?.failed_login_attempts || 0;
+    
+    // アカウントロックされたかチェック
+    if (newAttempts >= this.MAX_LOGIN_ATTEMPTS) {
+      this.logger.warn(`Account locked due to multiple failed attempts`, {
+        user_id: userId,
+        email,
+        ip,
+        failed_attempts: newAttempts,
+        lock_duration_minutes: this.LOCK_TIME
+      });
+    } else {
+      this.logger.warn(`Login failed: Invalid password`, {
+        user_id: userId,
+        email,
+        ip,
+        failed_attempts: newAttempts,
+        remaining_attempts: this.MAX_LOGIN_ATTEMPTS - newAttempts
+      });
+    }
   }
 
   /**
-   * ログイン成功処理
+   * ログイン成功時の処理（改善版）
+   * 
+   * 処理内容：
+   * 1. 失敗回数をリセット
+   * 2. ロック状態を解除
+   * 3. 最終ログイン時刻を更新
    */
-  private async handleSuccessfulLogin(userId: number): Promise<void> {
+  private async handleLoginSuccess(userId: number): Promise<void> {
     const query = `
       UPDATE users 
       SET 
         failed_login_attempts = 0,
         locked_until = NULL,
-        last_login_at = NOW()
+        last_login_at = NOW(),
+        updated_at = NOW()
       WHERE id = $1
     `;
 
     await this.db.query(query, [userId]);
+    
+    this.logger.info(`Login success counters reset`, { user_id: userId });
   }
 
   /**
-   * アカウントロック状態確認
+   * アカウント状態確認
+   * - アクティブ状態
+   * - ロック状態
    */
-  private async checkAccountLock(user: User): Promise<void> {
-    if (user.locked_until && new Date(user.locked_until) > new Date()) {
-      const unlockTime = new Date(user.locked_until).toISOString();
-      throw new Error(`Account is locked until ${unlockTime}`);
+  private checkAccountStatus(user: any): void {
+    // アカウントが無効化されているか確認
+    if (user.is_active === false) {
+      this.logger.warn(`Login blocked: Account deactivated`, { user_id: user.id });
+      throw new Error('Your account has been deactivated. Please contact support.');
     }
 
-    if (!user.is_active) {
-      throw new Error('Account is deactivated');
+    // アカウントがロックされているか確認
+    if (user.locked_until) {
+      const lockedUntil = new Date(user.locked_until);
+      const now = new Date();
+      
+      if (lockedUntil > now) {
+        const remainingMinutes = Math.ceil((lockedUntil.getTime() - now.getTime()) / 60000);
+        this.logger.warn(`Login blocked: Account locked`, { 
+          user_id: user.id,
+          locked_until: lockedUntil,
+          remaining_minutes: remainingMinutes
+        });
+        throw new Error(`Account is temporarily locked. Please try again in ${remainingMinutes} minutes.`);
+      }
     }
   }
 
