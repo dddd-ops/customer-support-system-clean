@@ -8,7 +8,7 @@ import { AuthService } from '../services/auth.service';
 import { AuthenticatedRequest } from '../middleware/auth.middleware';
 import { RequestWithClientInfo, getClientInfo } from '../middleware/client-info.middleware';
 import { getRefreshTokenCookieOptions, isProduction } from '../utils/cookie.utils';
-import { Logger } from '../utils/logger';
+// LoggerはService層で使用するため、Controller層では不要
 import {
   loginSchema,
   refreshTokenSchema,
@@ -18,11 +18,9 @@ import {
 
 export class AuthController {
   private authService: AuthService;
-  private logger: Logger;
 
   constructor() {
     this.authService = new AuthService();
-    this.logger = new Logger('AuthController');
   }
 
   /**
