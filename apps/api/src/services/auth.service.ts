@@ -10,7 +10,8 @@ import type {
   LoginRequest, 
   LoginResponse, 
   TokenPayload,
-  UserSession 
+  UserSession,
+  DatabaseUser
 } from '@customer-support/types';
 import { DatabaseService } from '../database/connection';
 import { RedisService } from '../services/redis.service';
@@ -568,7 +569,7 @@ export class AuthService {
    * - アクティブ状態
    * - ロック状態
    */
-  private checkAccountStatus(user: any): void {
+  private checkAccountStatus(user: DatabaseUser): void {
     // アカウントが無効化されているか確認
     if (user.is_active === false) {
       this.logger.warn(`Login blocked: Account deactivated`, { user_id: user.id });
@@ -595,7 +596,7 @@ export class AuthService {
   /**
    * ユーティリティメソッド群
    */
-  private async getUserByEmail(email: string): Promise<User | null> {
+  private async getUserByEmail(email: string): Promise<DatabaseUser | null> {
     const query = `
       SELECT u.*, c.name as company_name 
       FROM users u 
