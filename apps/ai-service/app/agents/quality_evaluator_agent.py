@@ -1,0 +1,482 @@
+"""
+Quality Evaluator Agent - 品質評価AIエージェント
+タスク実行結果を評価し、問題があればフィードバックを生成する
+"""
+
+import time
+from typing import Dict, Any, List
+from datetime import datetime
+from loguru import logger
+
+from app.services.openai_service import OpenAIService
+from app.models.agent_schemas import TaskResult, QualityCriteria, Evaluation, AgentFeedback
+
+
+class QualityEvaluatorAgent:
+    """品質評価AIエージェント"""
+    
+    def __init__(self, openai_service: OpenAIService):
+        self.openai_service = openai_service
+        self.logger = logger
+    
+    async def evaluate_result(
+        self,
+        task_result: TaskResult,
+        criteria: QualityCriteria,
+        original_task_type: str
+    ) -> Evaluation:
+        """
+        タスク実行結果を評価
+        
+        Args:
+            task_result: 評価対象のタスク実行結果
+            criteria: 品質評価基準
+            original_task_type: 元のタスクタイプ
+        
+        Returns:
+            Evaluation: 評価結果
+        """
+        start_time = time.time()
+        task_id = task_result.task_id
+        
+        self.logger.info("Quality evaluator started", task_id=task_id)
+        
+        try:
+            # 基本的なチェック
+            if not task_result.success:
+                return Evaluation(
+                    passed=False,
+                    score=0.0,
+                    issues=["Task execution failed"],
+                    feedback="The task execution failed. Please retry with improved error handling."
+                )
+            
+            if not task_result.result:
+                return Evaluation(
+                    passed=False,
+                    score=0.0,
+                    issues=["No result data"],
+                    feedback="The task execution did not return any result data."
+                )
+            
+            # タスクタイプに応じた評価
+            if original_task_type == "classification":
+                evaluation = await self._evaluate_classification(task_result, criteria)
+            elif original_task_type == "sentiment":
+                evaluation = await self._evaluate_sentiment(task_result, criteria)
+            elif original_task_type == "urgency":
+                evaluation = await self._evaluate_urgency(task_result, criteria)
+            elif original_task_type == "similar_tickets":
+                evaluation = await self._evaluate_similar_tickets(task_result, criteria)
+            elif original_task_type == "comprehensive":
+                evaluation = await self._evaluate_comprehensive(task_result, criteria)
+            else:
+                evaluation = await self._evaluate_generic(task_result, criteria)
+            
+            # フィードバック生成
+            feedback = self._generate_feedback(task_result, evaluation, original_task_type)
+            evaluation.feedback = feedback
+            
+            evaluation_time_ms = int((time.time() - start_time) * 1000)
+            
+            self.logger.info(
+                "Quality evaluator completed",
+                task_id=task_id,
+                passed=evaluation.passed,
+                score=evaluation.score,
+                evaluation_time_ms=evaluation_time_ms
+            )
+            
+            return evaluation
+            
+        except Exception as e:
+            self.logger.error("Quality evaluator failed", task_id=task_id, error=str(e))
+            
+            return Evaluation(
+                passed=False,
+                score=0.0,
+                issues=[f"Evaluation error: {str(e)}"],
+                feedback="An error occurred during quality evaluation."
+            )
+    
+    async def _evaluate_classification(
+        self,
+        task_result: TaskResult,
+        criteria: QualityCriteria
+    ) -> Evaluation:
+        """分類結果の評価"""
+        result = task_result.result
+        issues = []
+        score = 1.0
+        
+        # 必須フィールドチェック
+        if "category" not in result:
+            issues.append("Missing 'category' field")
+            score -= 0.5
+        
+        if "confidence" not in result:
+            issues.append("Missing 'confidence' field")
+            score -= 0.3
+        
+        # 信頼度チェック
+        confidence = result.get("confidence", 0.0)
+        if confidence < criteria.min_confidence:
+            issues.append(f"Confidence too low: {confidence} < {criteria.min_confidence}")
+            score -= 0.3
+        
+        # 推論の有無チェック
+        if criteria.require_reasoning and "reasoning" not in result:
+            issues.append("Missing 'reasoning' field (required)")
+            score -= 0.2
+        
+        # 一貫性チェック
+        if criteria.check_consistency:
+            category = result.get("category", "")
+            reasoning = result.get("reasoning", "")
+            if category and reasoning:
+                # カテゴリと推論の一貫性を簡易チェック
+                if not self._check_category_reasoning_consistency(category, reasoning):
+                    issues.append("Category and reasoning are inconsistent")
+                    score -= 0.2
+        
+        # 完全性チェック
+        if criteria.check_completeness:
+            required_fields = ["category", "confidence"]
+            for field in required_fields:
+                if field not in result or result[field] is None:
+                    issues.append(f"Missing or null value for '{field}'")
+                    score -= 0.2
+        
+        score = max(0.0, score)  # 0以下にならないように
+        passed = score >= 0.7 and len(issues) == 0
+        
+        return Evaluation(
+            passed=passed,
+            score=score,
+            issues=issues,
+            suggestions=self._generate_suggestions(issues, "classification")
+        )
+    
+    async def _evaluate_sentiment(
+        self,
+        task_result: TaskResult,
+        criteria: QualityCriteria
+    ) -> Evaluation:
+        """感情分析結果の評価"""
+        result = task_result.result
+        issues = []
+        score = 1.0
+        
+        # 必須フィールドチェック
+        if "overall_score" not in result:
+            issues.append("Missing 'overall_score' field")
+            score -= 0.5
+        
+        if "label" not in result:
+            issues.append("Missing 'label' field")
+            score -= 0.3
+        
+        # スコア範囲チェック
+        overall_score = result.get("overall_score", 0.0)
+        if not (-1.0 <= overall_score <= 1.0):
+            issues.append(f"Invalid overall_score range: {overall_score} (should be -1.0 to 1.0)")
+            score -= 0.3
+        
+        # ラベルとスコアの一貫性チェック
+        if criteria.check_consistency:
+            label = result.get("label", "")
+            if not self._check_sentiment_label_score_consistency(label, overall_score):
+                issues.append("Label and score are inconsistent")
+                score -= 0.2
+        
+        score = max(0.0, score)
+        passed = score >= 0.7 and len(issues) == 0
+        
+        return Evaluation(
+            passed=passed,
+            score=score,
+            issues=issues,
+            suggestions=self._generate_suggestions(issues, "sentiment")
+        )
+    
+    async def _evaluate_urgency(
+        self,
+        task_result: TaskResult,
+        criteria: QualityCriteria
+    ) -> Evaluation:
+        """緊急度判定結果の評価"""
+        result = task_result.result
+        issues = []
+        score = 1.0
+        
+        # 必須フィールドチェック
+        if "score" not in result:
+            issues.append("Missing 'score' field")
+            score -= 0.5
+        
+        if "level" not in result:
+            issues.append("Missing 'level' field")
+            score -= 0.3
+        
+        # スコア範囲チェック
+        urgency_score = result.get("score", 0.0)
+        if not (0.0 <= urgency_score <= 1.0):
+            issues.append(f"Invalid urgency score range: {urgency_score} (should be 0.0 to 1.0)")
+            score -= 0.3
+        
+        # レベルとスコアの一貫性チェック
+        if criteria.check_consistency:
+            level = result.get("level", "")
+            if not self._check_urgency_level_score_consistency(level, urgency_score):
+                issues.append("Level and score are inconsistent")
+                score -= 0.2
+        
+        score = max(0.0, score)
+        passed = score >= 0.7 and len(issues) == 0
+        
+        return Evaluation(
+            passed=passed,
+            score=score,
+            issues=issues,
+            suggestions=self._generate_suggestions(issues, "urgency")
+        )
+    
+    async def _evaluate_similar_tickets(
+        self,
+        task_result: TaskResult,
+        criteria: QualityCriteria
+    ) -> Evaluation:
+        """類似チケット検索結果の評価"""
+        result = task_result.result
+        issues = []
+        score = 1.0
+        
+        # 必須フィールドチェック
+        if "similar_tickets" not in result:
+            issues.append("Missing 'similar_tickets' field")
+            score -= 0.5
+            return Evaluation(passed=False, score=0.0, issues=issues)
+        
+        similar_tickets = result.get("similar_tickets", [])
+        
+        # 完全性チェック
+        if criteria.check_completeness:
+            for i, ticket in enumerate(similar_tickets):
+                if "id" not in ticket:
+                    issues.append(f"Ticket {i}: Missing 'id' field")
+                    score -= 0.1
+                if "similarity_score" not in ticket:
+                    issues.append(f"Ticket {i}: Missing 'similarity_score' field")
+                    score -= 0.1
+                else:
+                    sim_score = ticket.get("similarity_score", 0.0)
+                    if not (0.0 <= sim_score <= 1.0):
+                        issues.append(f"Ticket {i}: Invalid similarity_score range")
+                        score -= 0.1
+        
+        score = max(0.0, score)
+        passed = score >= 0.7 and len(issues) == 0
+        
+        return Evaluation(
+            passed=passed,
+            score=score,
+            issues=issues,
+            suggestions=self._generate_suggestions(issues, "similar_tickets")
+        )
+    
+    async def _evaluate_comprehensive(
+        self,
+        task_result: TaskResult,
+        criteria: QualityCriteria
+    ) -> Evaluation:
+        """包括的分析結果の評価"""
+        result = task_result.result
+        issues = []
+        score = 1.0
+        
+        # 各分析タイプの結果を評価
+        if "classification" in result:
+            classification_result = TaskResult(
+                task_id=f"{task_result.task_id}_classification",
+                success=True,
+                result=result["classification"]
+            )
+            classification_eval = await self._evaluate_classification(classification_result, criteria)
+            if not classification_eval.passed:
+                issues.append(f"Classification: {', '.join(classification_eval.issues)}")
+                score -= 0.3
+        
+        if "sentiment" in result:
+            sentiment_result = TaskResult(
+                task_id=f"{task_result.task_id}_sentiment",
+                success=True,
+                result=result["sentiment"]
+            )
+            sentiment_eval = await self._evaluate_sentiment(sentiment_result, criteria)
+            if not sentiment_eval.passed:
+                issues.append(f"Sentiment: {', '.join(sentiment_eval.issues)}")
+                score -= 0.3
+        
+        if "urgency" in result:
+            urgency_result = TaskResult(
+                task_id=f"{task_result.task_id}_urgency",
+                success=True,
+                result=result["urgency"]
+            )
+            urgency_eval = await self._evaluate_urgency(urgency_result, criteria)
+            if not urgency_eval.passed:
+                issues.append(f"Urgency: {', '.join(urgency_eval.issues)}")
+                score -= 0.3
+        
+        score = max(0.0, score)
+        passed = score >= 0.7 and len(issues) == 0
+        
+        return Evaluation(
+            passed=passed,
+            score=score,
+            issues=issues,
+            suggestions=self._generate_suggestions(issues, "comprehensive")
+        )
+    
+    async def _evaluate_generic(
+        self,
+        task_result: TaskResult,
+        criteria: QualityCriteria
+    ) -> Evaluation:
+        """汎用的な評価"""
+        result = task_result.result
+        issues = []
+        score = 1.0
+        
+        if not result:
+            issues.append("Empty result")
+            score = 0.0
+        
+        if criteria.check_completeness and isinstance(result, dict):
+            if len(result) == 0:
+                issues.append("Result is empty dictionary")
+                score -= 0.5
+        
+        score = max(0.0, score)
+        passed = score >= 0.7 and len(issues) == 0
+        
+        return Evaluation(
+            passed=passed,
+            score=score,
+            issues=issues
+        )
+    
+    def _check_category_reasoning_consistency(self, category: str, reasoning: str) -> bool:
+        """カテゴリと推論の一貫性チェック（簡易版）"""
+        # 実装としては、カテゴリ名が推論文に含まれているか、関連するキーワードが含まれているかチェック
+        category_lower = category.lower()
+        reasoning_lower = reasoning.lower()
+        
+        # カテゴリに関連するキーワードが推論に含まれているか
+        if category_lower in reasoning_lower:
+            return True
+        
+        # 簡易的な関連性チェック
+        category_keywords = {
+            "technical": ["technical", "bug", "error", "issue", "problem"],
+            "billing": ["billing", "payment", "invoice", "charge", "subscription"],
+            "feature": ["feature", "request", "enhancement", "improvement"]
+        }
+        
+        for key, keywords in category_keywords.items():
+            if key in category_lower:
+                return any(keyword in reasoning_lower for keyword in keywords)
+        
+        return True  # デフォルトでTrue（厳密なチェックは実装しない）
+    
+    def _check_sentiment_label_score_consistency(self, label: str, score: float) -> bool:
+        """感情ラベルとスコアの一貫性チェック"""
+        label_ranges = {
+            "very_negative": (-1.0, -0.6),
+            "negative": (-0.6, -0.2),
+            "neutral": (-0.2, 0.2),
+            "positive": (0.2, 0.6),
+            "very_positive": (0.6, 1.0)
+        }
+        
+        if label not in label_ranges:
+            return False
+        
+        min_score, max_score = label_ranges[label]
+        return min_score <= score <= max_score
+    
+    def _check_urgency_level_score_consistency(self, level: str, score: float) -> bool:
+        """緊急度レベルとスコアの一貫性チェック"""
+        level_ranges = {
+            "low": (0.0, 0.3),
+            "medium": (0.3, 0.6),
+            "high": (0.6, 0.8),
+            "critical": (0.8, 1.0)
+        }
+        
+        if level not in level_ranges:
+            return False
+        
+        min_score, max_score = level_ranges[level]
+        return min_score <= score <= max_score
+    
+    def _generate_suggestions(self, issues: List[str], task_type: str) -> List[str]:
+        """改善提案の生成"""
+        suggestions = []
+        
+        for issue in issues:
+            if "Missing" in issue:
+                field = issue.split("'")[1] if "'" in issue else "field"
+                suggestions.append(f"Ensure '{field}' is included in the result")
+            
+            if "too low" in issue.lower():
+                suggestions.append("Improve the confidence score by providing more detailed analysis")
+            
+            if "inconsistent" in issue.lower():
+                suggestions.append("Review the consistency between related fields")
+            
+            if "range" in issue.lower():
+                suggestions.append("Ensure numeric values are within the expected range")
+        
+        return suggestions
+    
+    def _generate_feedback(
+        self,
+        task_result: TaskResult,
+        evaluation: Evaluation,
+        task_type: str
+    ) -> str:
+        """フィードバックメッセージの生成"""
+        if evaluation.passed:
+            return f"Quality evaluation passed for {task_type}. The result meets all quality criteria."
+        
+        feedback_parts = [f"Quality evaluation for {task_type} found {len(evaluation.issues)} issue(s):"]
+        
+        for issue in evaluation.issues:
+            feedback_parts.append(f"- {issue}")
+        
+        if evaluation.suggestions:
+            feedback_parts.append("\nSuggestions:")
+            for suggestion in evaluation.suggestions:
+                feedback_parts.append(f"- {suggestion}")
+        
+        return "\n".join(feedback_parts)
+    
+    def create_feedback(
+        self,
+        task_result: TaskResult,
+        evaluation: Evaluation,
+        original_task_type: str
+    ) -> AgentFeedback:
+        """エージェント間フィードバックの作成"""
+        return AgentFeedback(
+            from_agent="quality_evaluator",
+            to_agent="task_executor",
+            task_id=task_result.task_id,
+            passed=evaluation.passed,
+            feedback_message=evaluation.feedback or "No feedback provided",
+            specific_issues=evaluation.issues,
+            suggested_improvements=evaluation.suggestions
+        )
+
+
