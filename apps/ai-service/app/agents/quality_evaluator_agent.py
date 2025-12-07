@@ -68,6 +68,8 @@ class QualityEvaluatorAgent:
                 evaluation = await self._evaluate_urgency(task_result, criteria)
             elif original_task_type == "similar_tickets":
                 evaluation = await self._evaluate_similar_tickets(task_result, criteria)
+            elif original_task_type == "response_generation":
+                evaluation = await self._evaluate_response_generation(task_result, criteria)
             elif original_task_type == "comprehensive":
                 evaluation = await self._evaluate_comprehensive(task_result, criteria)
             else:
@@ -129,15 +131,35 @@ class QualityEvaluatorAgent:
             issues.append("Missing 'reasoning' field (required)")
             score -= 0.2
         
-        # 一貫性チェック
+        # 一貫性チェック（LLM評価）
         if criteria.check_consistency:
             category = result.get("category", "")
             reasoning = result.get("reasoning", "")
             if category and reasoning:
-                # カテゴリと推論の一貫性を簡易チェック
-                if not self._check_category_reasoning_consistency(category, reasoning):
-                    issues.append("Category and reasoning are inconsistent")
-                    score -= 0.2
+                # LLMによる一貫性評価
+                try:
+                    consistency_eval = await self.openai_service.evaluate_consistency(
+                        field1_name="category",
+                        field1_value=category,
+                        field2_name="reasoning",
+                        field2_value=reasoning,
+                        context=f"Classification task: category={category}, reasoning={reasoning}"
+                    )
+                    
+                    if not consistency_eval.get("consistent", True):
+                        issues.append(
+                            f"Category and reasoning are inconsistent: {consistency_eval.get('reasoning', 'No explanation')}"
+                        )
+                        score -= 0.3
+                    elif consistency_eval.get("confidence", 1.0) < 0.7:
+                        issues.append("Low confidence in consistency evaluation")
+                        score -= 0.1
+                except Exception as e:
+                    self.logger.warning("LLM consistency check failed, using fallback", error=str(e))
+                    # フォールバック: 簡易チェック
+                    if not self._check_category_reasoning_consistency(category, reasoning):
+                        issues.append("Category and reasoning are inconsistent (fallback check)")
+                        score -= 0.2
         
         # 完全性チェック
         if criteria.check_completeness:
@@ -182,12 +204,34 @@ class QualityEvaluatorAgent:
             issues.append(f"Invalid overall_score range: {overall_score} (should be -1.0 to 1.0)")
             score -= 0.3
         
-        # ラベルとスコアの一貫性チェック
+        # ラベルとスコアの一貫性チェック（LLM評価）
         if criteria.check_consistency:
             label = result.get("label", "")
-            if not self._check_sentiment_label_score_consistency(label, overall_score):
-                issues.append("Label and score are inconsistent")
-                score -= 0.2
+            if label and overall_score is not None:
+                # LLMによる一貫性評価
+                try:
+                    consistency_eval = await self.openai_service.evaluate_consistency(
+                        field1_name="sentiment_label",
+                        field1_value=label,
+                        field2_name="overall_score",
+                        field2_value=overall_score,
+                        context=f"Sentiment analysis: label={label}, score={overall_score} (expected range: -1.0 to 1.0)"
+                    )
+                    
+                    if not consistency_eval.get("consistent", True):
+                        issues.append(
+                            f"Label and score are inconsistent: {consistency_eval.get('reasoning', 'No explanation')}"
+                        )
+                        score -= 0.3
+                    elif consistency_eval.get("confidence", 1.0) < 0.7:
+                        issues.append("Low confidence in consistency evaluation")
+                        score -= 0.1
+                except Exception as e:
+                    self.logger.warning("LLM consistency check failed, using fallback", error=str(e))
+                    # フォールバック: 範囲チェック
+                    if not self._check_sentiment_label_score_consistency(label, overall_score):
+                        issues.append("Label and score are inconsistent (fallback check)")
+                        score -= 0.2
         
         score = max(0.0, score)
         passed = score >= 0.7 and len(issues) == 0
@@ -224,12 +268,34 @@ class QualityEvaluatorAgent:
             issues.append(f"Invalid urgency score range: {urgency_score} (should be 0.0 to 1.0)")
             score -= 0.3
         
-        # レベルとスコアの一貫性チェック
+        # レベルとスコアの一貫性チェック（LLM評価）
         if criteria.check_consistency:
             level = result.get("level", "")
-            if not self._check_urgency_level_score_consistency(level, urgency_score):
-                issues.append("Level and score are inconsistent")
-                score -= 0.2
+            if level and urgency_score is not None:
+                # LLMによる一貫性評価
+                try:
+                    consistency_eval = await self.openai_service.evaluate_consistency(
+                        field1_name="urgency_level",
+                        field1_value=level,
+                        field2_name="urgency_score",
+                        field2_value=urgency_score,
+                        context=f"Urgency assessment: level={level}, score={urgency_score} (expected range: 0.0 to 1.0)"
+                    )
+                    
+                    if not consistency_eval.get("consistent", True):
+                        issues.append(
+                            f"Level and score are inconsistent: {consistency_eval.get('reasoning', 'No explanation')}"
+                        )
+                        score -= 0.3
+                    elif consistency_eval.get("confidence", 1.0) < 0.7:
+                        issues.append("Low confidence in consistency evaluation")
+                        score -= 0.1
+                except Exception as e:
+                    self.logger.warning("LLM consistency check failed, using fallback", error=str(e))
+                    # フォールバック: 範囲チェック
+                    if not self._check_urgency_level_score_consistency(level, urgency_score):
+                        issues.append("Level and score are inconsistent (fallback check)")
+                        score -= 0.2
         
         score = max(0.0, score)
         passed = score >= 0.7 and len(issues) == 0
@@ -420,6 +486,148 @@ class QualityEvaluatorAgent:
         min_score, max_score = level_ranges[level]
         return min_score <= score <= max_score
     
+    async def _evaluate_response_generation(
+        self,
+        task_result: TaskResult,
+        criteria: QualityCriteria
+    ) -> Evaluation:
+        """回答案生成結果の評価"""
+        from app.core.quality_config import QUALITY_THRESHOLDS
+        
+        result = task_result.result
+        issues = []
+        score = 1.0
+        
+        # 必須フィールドチェック
+        if "response" not in result:
+            issues.append("Missing 'response' field")
+            score -= 0.5
+            return Evaluation(passed=False, score=0.0, issues=issues)
+        
+        response_text = result.get("response", "")
+        
+        # 長さチェック
+        thresholds = QUALITY_THRESHOLDS["response_generation"]
+        min_length = thresholds["min_length"]
+        max_length = thresholds["max_length"]
+        
+        if len(response_text) < min_length:
+            issues.append(f"Response too short: {len(response_text)} < {min_length}")
+            score -= 0.3
+        
+        if len(response_text) > max_length:
+            issues.append(f"Response too long: {len(response_text)} > {max_length}")
+            score -= 0.2
+        
+        # ステップの有無チェック
+        if thresholds["require_steps"]:
+            steps = result.get("steps", [])
+            if not steps or len(steps) == 0:
+                issues.append("Missing 'steps' field (required)")
+                score -= 0.2
+        
+        # トーンチェック（LLM評価）
+        if thresholds["tone_check"]:
+            expected_tone = result.get("tone", "empathetic")  # デフォルトはempathetic
+            response_text = result.get("response", "")
+            
+            if response_text:
+                try:
+                    tone_eval = await self.openai_service.evaluate_tone(
+                        text=response_text,
+                        expected_tone=expected_tone,
+                        context=f"Customer support response. Expected tone: {expected_tone}"
+                    )
+                    
+                    if not tone_eval.get("appropriate", True):
+                        detected_tone = tone_eval.get("detected_tone", "unknown")
+                        reasoning = tone_eval.get("reasoning", "No explanation")
+                        issues.append(
+                            f"Tone mismatch: expected '{expected_tone}', detected '{detected_tone}'. {reasoning}"
+                        )
+                        score -= 0.3
+                    elif tone_eval.get("confidence", 1.0) < 0.7:
+                        issues.append("Low confidence in tone evaluation")
+                        score -= 0.1
+                except Exception as e:
+                    self.logger.warning("LLM tone check failed, using fallback", error=str(e))
+                    # フォールバック: 基本的な値チェック
+                    if not expected_tone or expected_tone not in ["empathetic", "professional", "friendly"]:
+                        issues.append("Invalid or missing 'tone' field (fallback check)")
+                        score -= 0.1
+            else:
+                issues.append("Missing 'response' field for tone evaluation")
+                score -= 0.1
+        
+        # 信頼度チェック
+        confidence = result.get("confidence", 0.0)
+        min_confidence = thresholds.get("min_helpfulness_score", 0.7)
+        if confidence < min_confidence:
+            issues.append(f"Confidence too low: {confidence} < {min_confidence}")
+            score -= 0.2
+        
+        # 有用性チェック（LLM評価）
+        try:
+            # 元のチケット情報を取得（metadataまたはresultから）
+            original_query = ""
+            if task_result.metadata and "ticket_content" in task_result.metadata:
+                original_query = task_result.metadata["ticket_content"]
+            elif "ticket_content" in result:
+                original_query = result["ticket_content"]
+            else:
+                # フォールバック: resultから推測
+                original_query = result.get("original_ticket", "")
+            
+            if original_query and response_text:
+                # コンテキスト情報を構築
+                context = {}
+                if "source_articles" in result:
+                    context["knowledge_articles"] = result["source_articles"]
+                if "similar_tickets" in result:
+                    context["similar_tickets"] = result["similar_tickets"]
+                
+                usefulness_eval = await self.openai_service.evaluate_usefulness(
+                    original_query=original_query,
+                    generated_response=response_text,
+                    context=context if context else None
+                )
+                
+                helpfulness_score = usefulness_eval.get("helpfulness_score", 0.0)
+                min_helpfulness = thresholds.get("min_helpfulness_score", 0.7)
+                
+                if not usefulness_eval.get("useful", True) or helpfulness_score < min_helpfulness:
+                    reasoning = usefulness_eval.get("reasoning", "No explanation")
+                    missing_elements = usefulness_eval.get("missing_elements", [])
+                    
+                    issue_msg = f"Response usefulness is low (score: {helpfulness_score:.2f} < {min_helpfulness}). {reasoning}"
+                    if missing_elements:
+                        issue_msg += f" Missing elements: {', '.join(missing_elements)}"
+                    
+                    issues.append(issue_msg)
+                    score -= 0.4  # 有用性は重要なので減点を大きく
+                elif usefulness_eval.get("confidence", 1.0) < 0.7:
+                    issues.append("Low confidence in usefulness evaluation")
+                    score -= 0.1
+                
+                # 不足している要素があれば提案に追加
+                missing_elements = usefulness_eval.get("missing_elements", [])
+                if missing_elements:
+                    for element in missing_elements:
+                        issues.append(f"Consider adding: {element}")
+        except Exception as e:
+            self.logger.warning("LLM usefulness check failed", error=str(e))
+            # フォールバック: 信頼度のみチェック（既に上で実施済み）
+        
+        score = max(0.0, score)
+        passed = score >= 0.7 and len(issues) == 0
+        
+        return Evaluation(
+            passed=passed,
+            score=score,
+            issues=issues,
+            suggestions=self._generate_suggestions(issues, "response_generation")
+        )
+    
     def _generate_suggestions(self, issues: List[str], task_type: str) -> List[str]:
         """改善提案の生成"""
         suggestions = []
@@ -437,6 +645,12 @@ class QualityEvaluatorAgent:
             
             if "range" in issue.lower():
                 suggestions.append("Ensure numeric values are within the expected range")
+            
+            if "too short" in issue.lower() and task_type == "response_generation":
+                suggestions.append("Provide more detailed response with specific steps and explanations")
+            
+            if "too long" in issue.lower() and task_type == "response_generation":
+                suggestions.append("Condense the response while maintaining key information")
         
         return suggestions
     

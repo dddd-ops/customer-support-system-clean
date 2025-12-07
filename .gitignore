@@ -195,6 +195,15 @@ debug/
 # AWS
 .aws/
 
+# Terraform
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+terraform.tfvars
+*.tfvars
+!*.tfvars.example
+
 # Google Cloud
 .gcloud/
 

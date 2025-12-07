@@ -5,7 +5,7 @@ from typing import Optional
 
 class Settings(BaseModel):
     OPENAI_API_KEY: str | None = os.getenv("OPENAI_API_KEY")
-    OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-3.5-turbo")
+    OPENAI_MODEL: str = os.getenv("OPENAI_MODEL", "gpt-3.5-turbo")  # GPT-4も使用可能
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "info")
     SERVICE_PORT: int = int(os.getenv("SERVICE_PORT", "8080"))
     
@@ -25,6 +25,11 @@ class Settings(BaseModel):
     REDIS_HOST: Optional[str] = os.getenv("REDIS_HOST")
     REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))
     REDIS_PASSWORD: Optional[str] = os.getenv("REDIS_PASSWORD")
+    
+    # LangChain Settings (Phase 4)
+    USE_LANGCHAIN: bool = os.getenv("USE_LANGCHAIN", "false").lower() == "true"
+    LANGCHAIN_TRACING: bool = os.getenv("LANGCHAIN_TRACING", "false").lower() == "true"
+    LANGCHAIN_PROJECT: Optional[str] = os.getenv("LANGCHAIN_PROJECT")
 
 
 settings = Settings()

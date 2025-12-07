@@ -13,11 +13,22 @@ export class CognitoJwtService {
 
   private initializeVerifier() {
     try {
+      // 環境変数からCognito設定を取得
+      const userPoolId = process.env.AWS_COGNITO_USER_POOL_ID;
+      const clientId = process.env.AWS_COGNITO_CLIENT_ID;
+      
+      if (!userPoolId || !clientId) {
+        throw new Error(
+          'AWS_COGNITO_USER_POOL_ID and AWS_COGNITO_CLIENT_ID are required. ' +
+          'Please set these environment variables.'
+        );
+      }
+      
       // AWS Cognito JWT検証器を初期化
       this.verifier = CognitoJwtVerifier.create({
-        userPoolId: process.env.AWS_COGNITO_USER_POOL_ID || 'ap-northeast-1_N1tJXbg2w',
+        userPoolId: userPoolId,
         tokenUse: 'access', // access tokenを検証
-        clientId: process.env.AWS_COGNITO_CLIENT_ID || '6h59k4u23covrtm9bvf2ga4j3i',
+        clientId: clientId,
       });
 
       this.logger.info('Cognito JWT verifier initialized successfully');

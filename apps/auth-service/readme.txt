@@ -41,14 +41,16 @@ NODE_ENV=development
 API_PORT=3001
 
 # データベース (PostgreSQL)
+# 注意: 本番環境では必ず強力なパスワードを設定してください
 DB_HOST=localhost
 DB_PORT=5432
 DB_NAME=customer_support
 DB_USER=postgres
-DB_PASSWORD=postgres123
+DB_PASSWORD=your_secure_password_here  # 開発環境用のデフォルト値。本番では変更必須
 
 # Redis
-REDIS_URL=redis://:redis123@localhost:6379
+# 注意: 本番環境では必ず強力なパスワードを設定してください
+REDIS_URL=redis://:your_redis_password@localhost:6379  # 開発環境用のデフォルト値。本番では変更必須
 
 # JWT認証
 JWT_SECRET=your-super-secret-jwt-key-change-this-in-production-at-least-32-characters
@@ -202,7 +204,8 @@ npm run test:coverage
 
 ## 🔐 テストユーザー情報
 
-シードデータに含まれるテストユーザー（**すべてパスワード: `password123`**）：
+シードデータに含まれるテストユーザー（**すべてパスワード: `password123`** - 開発/テスト環境専用）：
+**⚠️ 重要**: 本番環境では使用しないでください。本番環境では必ず独自のユーザーを作成し、強力なパスワードを設定してください。
 
 | メールアドレス | ロール | 会社 | 用途 |
 |--------------|--------|------|------|

@@ -22,7 +22,9 @@ export class DatabaseService {
       port: parseInt(process.env.DB_PORT || '5432', 10),
       database: process.env.DB_NAME || 'customer_support',
       user: process.env.DB_USER || 'postgres',
-      password: process.env.DB_PASSWORD || 'postgres123',
+      // 注意: 本番環境では必ず環境変数DB_PASSWORDを設定してください
+      // デフォルト値は開発環境専用です
+      password: process.env.DB_PASSWORD || (process.env.NODE_ENV === 'production' ? undefined : 'postgres123'),
       
       // プール設定
       min: parseInt(process.env.DB_POOL_MIN || '0', 10), // 最小接続数を0に変更
@@ -89,7 +91,8 @@ export class DatabaseService {
         port: parseInt(process.env.DB_PORT || '5432', 10),
         database: process.env.DB_NAME || 'customer_support',
         user: process.env.DB_USER || 'postgres',
-        password: process.env.DB_PASSWORD || 'postgres123',
+        // 注意: 本番環境では必ず環境変数DB_PASSWORDを設定してください
+        password: process.env.DB_PASSWORD || (process.env.NODE_ENV === 'production' ? undefined : 'postgres123'),
         connectionTimeoutMillis: 30000,
         query_timeout: 30000
       });
