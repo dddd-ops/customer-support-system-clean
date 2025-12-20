@@ -11,6 +11,11 @@ from loguru import logger
 
 from app.core.config import settings
 from app.core.quality_config import OPENAI_CONFIG
+from app.prompts.evaluation_prompts import (
+    ConsistencyEvaluationPromptTemplate,
+    ToneEvaluationPromptTemplate,
+    UsefulnessEvaluationPromptTemplate
+)
 
 
 class OpenAIService:
@@ -26,6 +31,9 @@ class OpenAIService:
         # LangChain使用の判定
         self.use_langchain = use_langchain if use_langchain is not None else settings.USE_LANGCHAIN
         
+        # フォールバック用に常にOpenAIクライアントを初期化
+        self._client = OpenAI(api_key=settings.OPENAI_API_KEY)
+        
         if self.use_langchain:
             try:
                 from app.services.langchain_service import LangChainService
@@ -34,9 +42,6 @@ class OpenAIService:
             except ImportError as e:
                 self.logger.warning(f"LangChain not available, falling back to OpenAI: {e}")
                 self.use_langchain = False
-                self._client = OpenAI(api_key=settings.OPENAI_API_KEY)
-        else:
-            self._client = OpenAI(api_key=settings.OPENAI_API_KEY)
     
     async def chat_completion(
         self,
@@ -216,7 +221,7 @@ class OpenAIService:
         context: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        LLMによる一貫性評価
+        LLMによる一貫性評価（LangChain対応）
         
         Args:
             field1_name: フィールド1の名前
@@ -228,6 +233,28 @@ class OpenAIService:
         Returns:
             {"consistent": bool, "reasoning": str, "confidence": float}
         """
+        # LangChainを使用する場合
+        if self.use_langchain and hasattr(self, 'langchain_service'):
+            try:
+                prompt_template = ConsistencyEvaluationPromptTemplate.create()
+                
+                response = await self.langchain_service.invoke_chain(
+                    prompt_template=prompt_template,
+                    input_variables={
+                        "field1_name": field1_name,
+                        "field1_value": str(field1_value),
+                        "field2_name": field2_name,
+                        "field2_value": str(field2_value),
+                        "context": context or ""
+                    },
+                    temperature=0.0
+                )
+                return response
+            except Exception as e:
+                self.logger.warning(f"LangChain consistency evaluation failed, falling back: {e}")
+                # フォールバック: 既存の方法に続行
+        
+        # 既存の方法（フォールバックまたはLangChain未使用時）
         system_prompt = """You are a quality evaluation AI. Evaluate the consistency between two fields.
 Return a JSON object with:
 - "consistent": boolean (true if the fields are logically consistent)
@@ -258,7 +285,7 @@ Return JSON format: {{"consistent": true/false, "reasoning": "...", "confidence"
         context: Optional[str] = None
     ) -> Dict[str, Any]:
         """
-        LLMによるトーン評価
+        LLMによるトーン評価（LangChain対応）
         
         Args:
             text: 評価対象のテキスト
@@ -268,6 +295,26 @@ Return JSON format: {{"consistent": true/false, "reasoning": "...", "confidence"
         Returns:
             {"appropriate": bool, "detected_tone": str, "reasoning": str, "confidence": float}
         """
+        # LangChainを使用する場合
+        if self.use_langchain and hasattr(self, 'langchain_service'):
+            try:
+                prompt_template = ToneEvaluationPromptTemplate.create()
+                
+                response = await self.langchain_service.invoke_chain(
+                    prompt_template=prompt_template,
+                    input_variables={
+                        "text": text,
+                        "expected_tone": expected_tone,
+                        "context": context or ""
+                    },
+                    temperature=0.0
+                )
+                return response
+            except Exception as e:
+                self.logger.warning(f"LangChain tone evaluation failed, falling back: {e}")
+                # フォールバック: 既存の方法に続行
+        
+        # 既存の方法（フォールバックまたはLangChain未使用時）
         system_prompt = """You are a tone evaluation AI. Evaluate if the text matches the expected tone.
 Return a JSON object with:
 - "appropriate": boolean (true if tone matches expected)
@@ -298,7 +345,7 @@ Return JSON format: {{"appropriate": true/false, "detected_tone": "...", "reason
         context: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
-        LLMによる有用性評価
+        LLMによる有用性評価（LangChain対応）
         
         Args:
             original_query: 元のクエリ/質問
@@ -308,6 +355,29 @@ Return JSON format: {{"appropriate": true/false, "detected_tone": "...", "reason
         Returns:
             {"useful": bool, "helpfulness_score": float, "reasoning": str, "missing_elements": List[str], "confidence": float}
         """
+        # LangChainを使用する場合
+        if self.use_langchain and hasattr(self, 'langchain_service'):
+            try:
+                prompt_template = UsefulnessEvaluationPromptTemplate.create()
+                
+                # コンテキスト情報をフォーマット
+                context_info = UsefulnessEvaluationPromptTemplate.format_context(context or {})
+                
+                response = await self.langchain_service.invoke_chain(
+                    prompt_template=prompt_template,
+                    input_variables={
+                        "original_query": original_query,
+                        "generated_response": generated_response,
+                        "context_info": context_info
+                    },
+                    temperature=0.0
+                )
+                return response
+            except Exception as e:
+                self.logger.warning(f"LangChain usefulness evaluation failed, falling back: {e}")
+                # フォールバック: 既存の方法に続行
+        
+        # 既存の方法（フォールバックまたはLangChain未使用時）
         system_prompt = """You are a usefulness evaluation AI. Evaluate if a generated response is useful for answering the original query.
 Return a JSON object with:
 - "useful": boolean (true if the response is useful)

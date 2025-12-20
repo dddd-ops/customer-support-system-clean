@@ -18,6 +18,7 @@ from app.models.agent_schemas import (
     Task, TaskResult, QualityCriteria, Evaluation, AgentFeedback, AgentExecutionLog
 )
 from app.models.context_schemas import EnrichedTicketContext
+from app.core.config import settings
 
 
 class AgentOrchestrator:
@@ -27,18 +28,41 @@ class AgentOrchestrator:
         self,
         openai_service: OpenAIService,
         mcp_gateway: MCPGatewayService,
-        context_enrichment: ContextEnrichmentService
+        context_enrichment: ContextEnrichmentService,
+        use_langgraph: Optional[bool] = None
     ):
         self.openai_service = openai_service
         self.mcp_gateway = mcp_gateway
         self.context_enrichment = context_enrichment
         
+        # loggerを先に初期化
+        self.logger = logger
+        self.execution_logs: List[AgentExecutionLog] = []
+        
         # エージェントの初期化
         self.task_executor = TaskExecutorAgent(openai_service)
         self.quality_evaluator = QualityEvaluatorAgent(openai_service)
         
-        self.logger = logger
-        self.execution_logs: List[AgentExecutionLog] = []
+        # LangGraph使用の判定（環境変数または引数で指定）
+        self.use_langgraph = use_langgraph if use_langgraph is not None else settings.USE_LANGCHAIN
+        
+        # LangGraphワークフローの初期化（オプション）
+        self.langgraph_workflow = None
+        if self.use_langgraph:
+            try:
+                from app.agents.langgraph_workflow import LangGraphWorkflow
+                self.langgraph_workflow = LangGraphWorkflow(
+                    task_executor=self.task_executor,
+                    quality_evaluator=self.quality_evaluator,
+                    context_enrichment=self.context_enrichment
+                )
+                self.logger.info("LangGraph workflow initialized")
+            except ImportError as e:
+                self.logger.warning(f"LangGraph not available, using traditional workflow: {e}")
+                self.use_langgraph = False
+            except Exception as e:
+                self.logger.warning(f"LangGraph workflow initialization failed, using traditional workflow: {e}")
+                self.use_langgraph = False
     
     async def run_autonomous_analysis(
         self,
@@ -95,17 +119,58 @@ class AgentOrchestrator:
             # ステップ2: 各分析タイプに対して自律型分析を実行
             results = {}
             for analysis_type in analysis_types:
-                analysis_result = await self._run_autonomous_single_analysis(
-                    orchestration_id=orchestration_id,
-                    ticket_id=ticket_id,
-                    ticket_title=ticket_title,
-                    ticket_content=ticket_content,
-                    analysis_type=analysis_type,
-                    enriched_context=enriched_context,
-                    max_retries=max_retries,
-                    quality_criteria=quality_criteria or QualityCriteria()
-                )
-                results[analysis_type] = analysis_result
+                # LangGraphワークフローを使用する場合
+                if self.use_langgraph and self.langgraph_workflow:
+                    try:
+                        analysis_result = await self.langgraph_workflow.run_analysis(
+                            ticket_id=ticket_id,
+                            ticket_title=ticket_title,
+                            ticket_content=ticket_content,
+                            user_email=user_email,
+                            analysis_type=analysis_type,
+                            enriched_context=enriched_context,  # 既に収集されたコンテキストを渡す
+                            category=category,
+                            priority=priority,
+                            max_retries=max_retries,
+                            quality_criteria=quality_criteria or QualityCriteria()
+                        )
+                        # LangGraphの結果形式を既存の形式に変換
+                        if analysis_result.get("status") == "completed":
+                            result_data = analysis_result.get("results", {}).get(analysis_type, {})
+                            results[analysis_type] = result_data
+                        else:
+                            results[analysis_type] = {
+                                "success": False,
+                                "error": analysis_result.get("error", "Unknown error"),
+                                "retry_count": 0
+                            }
+                    except Exception as e:
+                        self.logger.warning(f"LangGraph workflow failed, falling back to traditional workflow: {e}")
+                        # フォールバック: 従来のワークフローを使用
+                        analysis_result = await self._run_autonomous_single_analysis(
+                            orchestration_id=orchestration_id,
+                            ticket_id=ticket_id,
+                            ticket_title=ticket_title,
+                            ticket_content=ticket_content,
+                            analysis_type=analysis_type,
+                            enriched_context=enriched_context,
+                            max_retries=max_retries,
+                            quality_criteria=quality_criteria or QualityCriteria()
+                        )
+                        results[analysis_type] = analysis_result
+                else:
+                    # 従来のワークフローを使用
+                    analysis_result = await self._run_autonomous_single_analysis(
+                        orchestration_id=orchestration_id,
+                        ticket_id=ticket_id,
+                        ticket_title=ticket_title,
+                        ticket_content=ticket_content,
+                        analysis_type=analysis_type,
+                        enriched_context=enriched_context,
+                        max_retries=max_retries,
+                        quality_criteria=quality_criteria or QualityCriteria()
+                    )
+                    results[analysis_type] = analysis_result
             
             total_time_ms = int((time.time() - start_time) * 1000)
             

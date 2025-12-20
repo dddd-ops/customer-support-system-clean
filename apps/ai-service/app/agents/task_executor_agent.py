@@ -10,8 +10,15 @@ from datetime import datetime
 from loguru import logger
 
 from app.services.openai_service import OpenAIService
+from app.core.config import settings
 from app.models.agent_schemas import Task, TaskResult, AgentFeedback
 from app.models.context_schemas import EnrichedTicketContext
+from app.prompts.task_prompts import (
+    ClassificationPromptTemplate,
+    SentimentPromptTemplate,
+    UrgencyPromptTemplate,
+    ResponseGenerationPromptTemplate
+)
 
 
 class TaskExecutorAgent:
@@ -134,22 +141,45 @@ Content: {task.ticket_content}
         return base_prompt.strip()
     
     async def _execute_classification(self, task: Task, prompt: str) -> Dict[str, Any]:
-        """分類タスク実行（LLM使用）"""
-        from app.core.quality_config import CLASSIFICATION_EXAMPLES, QUALITY_THRESHOLDS
-        
-        # Few-shot examplesを構築
-        examples_text = "\n\n".join([
-            f"Example {i+1}:\nInput: {ex['input']['title']} - {ex['input']['content']}\nOutput: {json.dumps(ex['output'], ensure_ascii=False)}"
-            for i, ex in enumerate(CLASSIFICATION_EXAMPLES)
-        ])
+        """分類タスク実行（LLM使用、LangChain対応）"""
+        from app.core.quality_config import QUALITY_THRESHOLDS
         
         # 有効なカテゴリリスト
         valid_categories = QUALITY_THRESHOLDS["classification"]["valid_categories"]
         
-        # プロンプト構築
-        system_prompt = """You are a support ticket classification expert. Classify support tickets into appropriate categories based on the ticket content."""
-        
-        user_prompt = f"""
+        try:
+            # LangChainを使用する場合
+            if settings.USE_LANGCHAIN and hasattr(self.openai_service, 'langchain_service'):
+                # プロンプトテンプレートを作成
+                prompt_template = ClassificationPromptTemplate.create()
+                
+                # コンテキスト情報をフォーマット
+                context_info = ClassificationPromptTemplate.format_context(task.context or {})
+                
+                # LangChainチェーンを実行
+                response = await self.openai_service.langchain_service.invoke_chain(
+                    prompt_template=prompt_template,
+                    input_variables={
+                        "ticket_title": task.ticket_title,
+                        "ticket_content": task.ticket_content,
+                        "context_info": context_info
+                    },
+                    temperature=0.0,
+                    max_tokens=500
+                )
+            else:
+                # 既存の方法（フォールバック）
+                from app.core.quality_config import CLASSIFICATION_EXAMPLES
+                
+                # Few-shot examplesを構築
+                examples_text = "\n\n".join([
+                    f"Example {i+1}:\nInput: {ex['input']['title']} - {ex['input']['content']}\nOutput: {json.dumps(ex['output'], ensure_ascii=False)}"
+                    for i, ex in enumerate(CLASSIFICATION_EXAMPLES)
+                ])
+                
+                system_prompt = """You are a support ticket classification expert. Classify support tickets into appropriate categories based on the ticket content."""
+                
+                user_prompt = f"""
 {examples_text}
 
 Now classify the following ticket:
@@ -164,18 +194,17 @@ Return a JSON object with the following structure:
     "reasoning": "brief explanation in Japanese"
 }}
 """
-        
-        try:
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ]
-            
-            response = await self.openai_service.chat_completion_json(
-                messages=messages,
-                temperature=0.0,
-                max_tokens=500
-            )
+                
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ]
+                
+                response = await self.openai_service.chat_completion_json(
+                    messages=messages,
+                    temperature=0.0,
+                    max_tokens=500
+                )
             
             # バリデーション
             if "category" not in response:
@@ -210,14 +239,36 @@ Return a JSON object with the following structure:
             return self._fallback_classification(task)
     
     async def _execute_sentiment(self, task: Task, prompt: str) -> Dict[str, Any]:
-        """感情分析タスク実行（LLM使用）"""
+        """感情分析タスク実行（LLM使用、LangChain対応）"""
         from app.core.quality_config import SENTIMENT_LABEL_RANGES, QUALITY_THRESHOLDS
         
         valid_labels = QUALITY_THRESHOLDS["sentiment"]["valid_labels"]
         
-        system_prompt = """You are a sentiment analysis expert. Analyze the sentiment of support tickets and provide accurate sentiment scores and labels."""
-        
-        user_prompt = f"""
+        try:
+            # LangChainを使用する場合
+            if settings.USE_LANGCHAIN and hasattr(self.openai_service, 'langchain_service'):
+                # プロンプトテンプレートを作成
+                prompt_template = SentimentPromptTemplate.create()
+                
+                # コンテキスト情報をフォーマット
+                context_info = SentimentPromptTemplate.format_context(task.context or {})
+                
+                # LangChainチェーンを実行
+                response = await self.openai_service.langchain_service.invoke_chain(
+                    prompt_template=prompt_template,
+                    input_variables={
+                        "ticket_title": task.ticket_title,
+                        "ticket_content": task.ticket_content,
+                        "context_info": context_info
+                    },
+                    temperature=0.0,
+                    max_tokens=500
+                )
+            else:
+                # 既存の方法（フォールバック）
+                system_prompt = """You are a sentiment analysis expert. Analyze the sentiment of support tickets and provide accurate sentiment scores and labels."""
+                
+                user_prompt = f"""
 Analyze the sentiment of the following support ticket:
 
 Title: {task.ticket_title}
@@ -238,18 +289,17 @@ The label must match the score range:
 - positive: 0.2 to 0.6
 - very_positive: 0.6 to 1.0
 """
-        
-        try:
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ]
-            
-            response = await self.openai_service.chat_completion_json(
-                messages=messages,
-                temperature=0.0,
-                max_tokens=500
-            )
+                
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ]
+                
+                response = await self.openai_service.chat_completion_json(
+                    messages=messages,
+                    temperature=0.0,
+                    max_tokens=500
+                )
             
             # バリデーション
             if "overall_score" not in response:
@@ -319,28 +369,55 @@ The label must match the score range:
             }
     
     async def _execute_urgency(self, task: Task, prompt: str) -> Dict[str, Any]:
-        """緊急度判定タスク実行（LLM使用）"""
+        """緊急度判定タスク実行（LLM使用、LangChain対応）"""
         from app.core.quality_config import QUALITY_THRESHOLDS
         
         valid_levels = QUALITY_THRESHOLDS["urgency"]["valid_levels"]
         level_mapping = QUALITY_THRESHOLDS["urgency"]["level_score_mapping"]
         
-        # コンテキスト情報を取得
-        context_info = ""
+        # コンテキスト情報を取得（顧客ティアは後で使用）
         customer_tier = "standard"
         if task.context:
             customer_context = task.context.get("customer_context", {})
             if customer_context.get("profile"):
                 customer_tier = customer_context["profile"].get("tier", "standard")
-                context_info += f"\nCustomer Tier: {customer_tier}\n"
-            
-            billing_context = task.context.get("billing_context", {})
-            if billing_context.get("subscription_status"):
-                context_info += f"Subscription Status: {billing_context['subscription_status']}\n"
         
-        system_prompt = """You are a support ticket urgency assessment expert. Assess the urgency of support tickets considering business impact, customer tier, and ticket content."""
-        
-        user_prompt = f"""
+        try:
+            # LangChainを使用する場合
+            if settings.USE_LANGCHAIN and hasattr(self.openai_service, 'langchain_service'):
+                # プロンプトテンプレートを作成
+                prompt_template = UrgencyPromptTemplate.create()
+                
+                # コンテキスト情報をフォーマット
+                context_info = UrgencyPromptTemplate.format_context(task.context or {})
+                
+                # LangChainチェーンを実行
+                response = await self.openai_service.langchain_service.invoke_chain(
+                    prompt_template=prompt_template,
+                    input_variables={
+                        "ticket_title": task.ticket_title,
+                        "ticket_content": task.ticket_content,
+                        "context_info": context_info
+                    },
+                    temperature=0.0,
+                    max_tokens=500
+                )
+            else:
+                # 既存の方法（フォールバック）
+                context_info = ""
+                if task.context:
+                    customer_context = task.context.get("customer_context", {})
+                    if customer_context.get("profile"):
+                        customer_tier = customer_context["profile"].get("tier", "standard")
+                        context_info += f"\nCustomer Tier: {customer_tier}\n"
+                    
+                    billing_context = task.context.get("billing_context", {})
+                    if billing_context.get("subscription_status"):
+                        context_info += f"Subscription Status: {billing_context['subscription_status']}\n"
+                
+                system_prompt = """You are a support ticket urgency assessment expert. Assess the urgency of support tickets considering business impact, customer tier, and ticket content."""
+                
+                user_prompt = f"""
 Assess the urgency of the following support ticket:
 
 Title: {task.ticket_title}
@@ -368,18 +445,17 @@ The level must match the score range:
 - high: 0.6-0.8
 - critical: 0.8-1.0
 """
-        
-        try:
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ]
-            
-            response = await self.openai_service.chat_completion_json(
-                messages=messages,
-                temperature=0.0,
-                max_tokens=500
-            )
+                
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ]
+                
+                response = await self.openai_service.chat_completion_json(
+                    messages=messages,
+                    temperature=0.0,
+                    max_tokens=500
+                )
             
             # バリデーション
             if "score" not in response:
@@ -451,7 +527,7 @@ The level must match the score range:
             return self._fallback_urgency(task, customer_tier)
     
     async def _execute_response_generation(self, task: Task, prompt: str) -> Dict[str, Any]:
-        """回答案生成タスク実行（LLM使用）"""
+        """回答案生成タスク実行（LLM使用、LangChain対応）"""
         from app.core.quality_config import QUALITY_THRESHOLDS
         from app.data.mock_knowledge_base import (
             get_knowledge_articles_by_category,
@@ -459,54 +535,88 @@ The level must match the score range:
             get_popular_knowledge_articles
         )
         
-        # コンテキスト情報を収集
-        context_parts = []
-        
-        # 顧客情報
-        customer_info = ""
-        if task.context:
-            customer_context = task.context.get("customer_context", {})
-            if customer_context.get("profile"):
-                profile = customer_context["profile"]
-                customer_info = f"""
+        try:
+            # LangChainを使用する場合
+            if settings.USE_LANGCHAIN and hasattr(self.openai_service, 'langchain_service'):
+                # プロンプトテンプレートを作成
+                prompt_template = ResponseGenerationPromptTemplate.create()
+                
+                # コンテキスト情報をフォーマット
+                context_info = ResponseGenerationPromptTemplate.format_context(task.context or {})
+                
+                # ナレッジベース記事がコンテキストにない場合は検索
+                if task.context:
+                    knowledge_context = task.context.get("knowledge_context", {})
+                    relevant_articles = knowledge_context.get("relevant_articles", [])
+                    if not relevant_articles:
+                        articles = search_knowledge_articles(task.ticket_content, limit=3)
+                        if articles:
+                            knowledge_info = "\n関連ナレッジベース記事:\n"
+                            for article in articles:
+                                knowledge_info += f"- {article['title']}: {article['content'][:200]}...\n"
+                            context_info += knowledge_info
+                
+                # LangChainチェーンを実行
+                response = await self.openai_service.langchain_service.invoke_chain(
+                    prompt_template=prompt_template,
+                    input_variables={
+                        "ticket_title": task.ticket_title,
+                        "ticket_content": task.ticket_content,
+                        "context_info": context_info
+                    },
+                    temperature=0.3,  # 回答案生成は少し創造性を許容
+                    max_tokens=1500
+                )
+            else:
+                # 既存の方法（フォールバック）
+                # コンテキスト情報を収集
+                context_parts = []
+                
+                # 顧客情報
+                customer_info = ""
+                if task.context:
+                    customer_context = task.context.get("customer_context", {})
+                    if customer_context.get("profile"):
+                        profile = customer_context["profile"]
+                        customer_info = f"""
 顧客情報:
 - 名前: {profile.get('name', 'Unknown')}
 - 会社: {profile.get('company', 'Unknown')}
 - ティア: {profile.get('tier', 'standard')}
 - 満足度スコア: {profile.get('satisfaction_score', 0.0)}
 """
-                context_parts.append(customer_info)
-            
-            # 類似チケットの解決策
-            similar_tickets = task.context.get("similar_tickets", [])
-            if similar_tickets:
-                similar_info = "\n類似チケットの解決策:\n"
-                for ticket in similar_tickets[:3]:  # 最大3件
-                    if ticket.get("resolution_summary"):
-                        similar_info += f"- {ticket.get('title', 'Unknown')}: {ticket.get('resolution_summary', '')}\n"
-                context_parts.append(similar_info)
-            
-            # ナレッジベース記事
-            knowledge_context = task.context.get("knowledge_context", {})
-            relevant_articles = knowledge_context.get("relevant_articles", [])
-            if not relevant_articles:
-                # ナレッジベースから検索（仮データ使用）
-                articles = search_knowledge_articles(task.ticket_content, limit=3)
-                if articles:
-                    knowledge_info = "\n関連ナレッジベース記事:\n"
-                    for article in articles:
-                        knowledge_info += f"- {article['title']}: {article['content'][:200]}...\n"
-                    context_parts.append(knowledge_info)
-            else:
-                knowledge_info = "\n関連ナレッジベース記事:\n"
-                for article in relevant_articles[:3]:
-                    knowledge_info += f"- {article.get('title', 'Unknown')}: {article.get('content', '')[:200]}...\n"
-                context_parts.append(knowledge_info)
-        
-        # プロンプト構築
-        system_prompt = """You are a helpful customer support agent. Generate empathetic, clear, and actionable responses to customer support tickets. Use the provided context (customer information, similar ticket resolutions, knowledge base articles) to create helpful responses."""
-        
-        user_prompt = f"""
+                        context_parts.append(customer_info)
+                    
+                    # 類似チケットの解決策
+                    similar_tickets = task.context.get("similar_tickets", [])
+                    if similar_tickets:
+                        similar_info = "\n類似チケットの解決策:\n"
+                        for ticket in similar_tickets[:3]:  # 最大3件
+                            if ticket.get("resolution_summary"):
+                                similar_info += f"- {ticket.get('title', 'Unknown')}: {ticket.get('resolution_summary', '')}\n"
+                        context_parts.append(similar_info)
+                    
+                    # ナレッジベース記事
+                    knowledge_context = task.context.get("knowledge_context", {})
+                    relevant_articles = knowledge_context.get("relevant_articles", [])
+                    if not relevant_articles:
+                        # ナレッジベースから検索（仮データ使用）
+                        articles = search_knowledge_articles(task.ticket_content, limit=3)
+                        if articles:
+                            knowledge_info = "\n関連ナレッジベース記事:\n"
+                            for article in articles:
+                                knowledge_info += f"- {article['title']}: {article['content'][:200]}...\n"
+                            context_parts.append(knowledge_info)
+                    else:
+                        knowledge_info = "\n関連ナレッジベース記事:\n"
+                        for article in relevant_articles[:3]:
+                            knowledge_info += f"- {article.get('title', 'Unknown')}: {article.get('content', '')[:200]}...\n"
+                        context_parts.append(knowledge_info)
+                
+                # プロンプト構築
+                system_prompt = """You are a helpful customer support agent. Generate empathetic, clear, and actionable responses to customer support tickets. Use the provided context (customer information, similar ticket resolutions, knowledge base articles) to create helpful responses."""
+                
+                user_prompt = f"""
 以下のサポートチケットに対して、共感的で具体的な回答を生成してください。
 
 チケット:
@@ -533,18 +643,17 @@ Return a JSON object with the following structure:
     "confidence": 0.0-1.0
 }}
 """
-        
-        try:
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ]
-            
-            response = await self.openai_service.chat_completion_json(
-                messages=messages,
-                temperature=0.3,  # 回答案生成は少し創造性を許容
-                max_tokens=1500
-            )
+                
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt}
+                ]
+                
+                response = await self.openai_service.chat_completion_json(
+                    messages=messages,
+                    temperature=0.3,  # 回答案生成は少し創造性を許容
+                    max_tokens=1500
+                )
             
             # バリデーション
             if "response" not in response:

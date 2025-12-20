@@ -27,9 +27,18 @@ class Settings(BaseModel):
     REDIS_PASSWORD: Optional[str] = os.getenv("REDIS_PASSWORD")
     
     # LangChain Settings (Phase 4)
-    USE_LANGCHAIN: bool = os.getenv("USE_LANGCHAIN", "false").lower() == "true"
-    LANGCHAIN_TRACING: bool = os.getenv("LANGCHAIN_TRACING", "false").lower() == "true"
-    LANGCHAIN_PROJECT: Optional[str] = os.getenv("LANGCHAIN_PROJECT")
+    # .envファイルのコメント（#以降）を除去してから評価
+    _use_langchain = os.getenv("USE_LANGCHAIN", "false").strip().split("#")[0].strip().lower()
+    USE_LANGCHAIN: bool = _use_langchain == "true"
+    _langchain_tracing = os.getenv("LANGCHAIN_TRACING", "false").strip().split("#")[0].strip().lower()
+    LANGCHAIN_TRACING: bool = _langchain_tracing == "true"
+    # LANGCHAIN_TRACING_V2も同様にコメントを除去
+    _langchain_tracing_v2 = os.getenv("LANGCHAIN_TRACING_V2", "false").strip().split("#")[0].strip().lower()
+    # 環境変数として設定（LangChainServiceで使用）
+    if _langchain_tracing_v2:
+        os.environ["LANGCHAIN_TRACING_V2"] = _langchain_tracing_v2
+    _langchain_project = os.getenv("LANGCHAIN_PROJECT", "").strip().split("#")[0].strip()
+    LANGCHAIN_PROJECT: Optional[str] = _langchain_project or None
 
 
 settings = Settings()
